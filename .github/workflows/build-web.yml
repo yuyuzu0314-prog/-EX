@@ -1,0 +1,56 @@
+# 置き場所: .github/workflows/build-web.yml   (YataiDON-master のリポジトリ直下)
+# 事前準備: リポジトリに YataiDON-master.zip(元のzipのまま)とこのファイルを置くだけ。zipはActionsが自動で展開する
+# 出力: ① 単体HTML(YataiDON.html / wasm・スキン・曲まで全部入り)  ② GitHub Pages で開けるURL
+name: Build YataiDON Web (single HTML)
+on: workflow_dispatch
+permissions: { contents: read, pages: write, id-token: write }
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: engine/YataiDON-master } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: true }
+      - name: YataiDON-master.zip を展開
+        working-directory: ${{ github.workspace }}
+        run: |
+          test -f YataiDON-master.zip || { echo 'YataiDON-master.zip がリポジトリ直下にありません'; exit 1; }
+          mkdir engine && unzip -q YataiDON-master.zip -d engine && ls engine
+      - uses: mymindstorm/setup-emsdk@v14
+        with: { version: latest }
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+      - name: スキンを用意(中身が空のLFSポインタなら止める)
+        run: |
+          sudo apt-get install -y git-lfs && git lfs install
+          if [ ! -d Skins/YataiDONNijiiro ]; then git clone https://ese.tjadataba.se/Yonokid/YataiDONNijiiro Skins/YataiDONNijiiro; fi
+          (cd Skins/YataiDONNijiiro && git lfs pull || true)
+          n=$(grep -rl '^version https://git-lfs' Skins/YataiDONNijiiro --include='*.png' --include='*.ogg' --include='*.wav' | wc -l)
+          echo "LFSポインタのまま(中身が空)のファイル数: $n"
+          test "$n" -eq 0 || { echo "スキンの画像・音が空です。LFS込みでSkins/YataiDONNijiiroに置いてください"; exit 1; }
+      - name: Webが読み込むスキンをNijiiroに差し替え(Webでは使えない動画mp4は除外して軽量化)
+        run: |
+          find Skins/YataiDONNijiiro -name '*.mp4' -delete
+          sed -i 's#Skins/PyTaikoGreen@/Skins/PyTaikoGreen#Skins/YataiDONNijiiro@/Skins/YataiDONNijiiro#' cmake/platform.cmake
+      - name: ビルド(-sSINGLE_FILE=1 でwasmと素材をHTMLに埋め込む)
+        run: |
+          emcmake cmake -S . -B build-em -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-sSINGLE_FILE=1"
+          cmake --build build-em -j"$(nproc)"
+          ls -la build-em/bin
+      - name: 出力を整える
+        run: |
+          mkdir -p out single
+          cp build-em/bin/YataiDON.html single/YataiDON.html
+          cp single/YataiDON.html out/index.html
+          curl -fsSL https://cdn.jsdelivr.net/npm/coi-serviceworker@0.1.7/coi-serviceworker.min.js -o out/coi-serviceworker.min.js
+          sed -i 's#<head>#<head><script src="coi-serviceworker.min.js"></script>#' out/index.html
+      - uses: actions/upload-artifact@v4
+        with: { name: YataiDON-single-html, path: engine/YataiDON-master/single }
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: engine/YataiDON-master/out }
+  deploy:
+    needs: web
+    runs-on: ubuntu-24.04
+    environment: { name: github-pages, url: "${{ steps.d.outputs.page_url }}" }
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4
